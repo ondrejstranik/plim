@@ -5,7 +5,7 @@ Load/Save/Export panel for the offline signal analyser, paired with a FileDataPr
 from pathlib import Path
 import logging
 
-from qtpy.QtWidgets import QFileDialog, QWidget, QVBoxLayout, QLabel, QPushButton
+from qtpy.QtWidgets import QFileDialog, QWidget, QVBoxLayout, QLabel, QPushButton, QInputDialog
 import pyqtgraph.exporters
 
 from viscope.gui.baseGUI import BaseGUI
@@ -40,6 +40,9 @@ class FileDataProcessorGUI(BaseGUI):
         loadBtn = QPushButton('Load')
         loadBtn.clicked.connect(self.selectAndLoad)
 
+        importSprBtn = QPushButton('Import SPR (xlsx)')
+        importSprBtn.clicked.connect(self.importSpr)
+
         saveBtn = QPushButton('Save')
         saveBtn.clicked.connect(self.save)
 
@@ -50,6 +53,7 @@ class FileDataProcessorGUI(BaseGUI):
         layout = QVBoxLayout()
         layout.addWidget(self.fileLabel)
         layout.addWidget(loadBtn)
+        layout.addWidget(importSprBtn)
         layout.addWidget(saveBtn)
         layout.addWidget(exportBtn)
         self.dataGui.setLayout(layout)
@@ -70,7 +74,9 @@ class FileDataProcessorGUI(BaseGUI):
         ''' select a saved dataset with a native file dialog
         return (folder, fileMainName) or (None, None) if cancelled '''
         dialog = QFileDialog()
-        dialog.setDirectory(str(self.viscope.dataFolder))
+        # start in the folder of the last loaded dataset, if any
+        startFolder = self.folder if self.folder is not None else self.viscope.dataFolder
+        dialog.setDirectory(str(startFolder))
         dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
         dialog.setNameFilter("Numpy arrays (*.npz)")
         dialog.setViewMode(QFileDialog.ViewMode.List)
@@ -92,6 +98,44 @@ class FileDataProcessorGUI(BaseGUI):
         if fileMainName is None:
             return False
 
+        self._load(folder, fileMainName)
+        return True
+
+    def importSpr(self):
+        ''' select an SPR excel file, convert each sheet into a plim dataset (saved
+        next to the excel file, see SprFileData) and load one of them.
+        return True if a dataset was loaded '''
+        startFolder = self.folder if self.folder is not None else self.viscope.dataFolder
+        fileName, _ = QFileDialog.getOpenFileName(None, 'Import SPR sensorgrams', str(startFolder),
+                                                  'Excel files (*.xlsx *.xls)')
+        if not fileName:
+            return False
+
+        from plim.algorithm.sprFileData import SprFileData
+        try:
+            sprData = SprFileData(fileName)
+            fileMainNames = sprData.save()
+        except Exception as e:
+            logger.error(f'SPR import of {fileName} failed: {e}')
+            return False
+        if not fileMainNames:
+            logger.warning(f'{fileName}: no sheet with (time, signal) columns')
+            return False
+
+        # more sheets: let the user choose which one to display
+        fileMainName = fileMainNames[0]
+        if len(fileMainNames) > 1:
+            fileMainName, ok = QInputDialog.getItem(None, 'Import SPR',
+                                                    f'{len(fileMainNames)} sheets converted - display:',
+                                                    fileMainNames, 0, False)
+            if not ok:
+                return False
+
+        self._load(str(Path(fileName).parent), fileMainName)
+        return True
+
+    def _load(self, folder, fileMainName):
+        ''' load the dataset and refresh the GUIs '''
         self.folder = folder
         self.fileMainName = fileMainName
         self.device.loadFile(folder, fileMainName)
@@ -112,8 +156,6 @@ class FileDataProcessorGUI(BaseGUI):
             # plasmon viewer) that the underlying data changed
             self.ptGui.positionTrack.redrawWidget()
             self.ptGui.positionTrack.sigUpdateData.emit()
-
-        return True
 
     def save(self):
         ''' write back to the currently loaded folder/fileMainName, no dialog '''
